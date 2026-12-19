@@ -125,12 +125,7 @@ function index9(){
  let text=[name,no,o.country,o.name,o.customerContact,o.contact,o.product,o.remark,o.tracking7,o.supplierCompany,o.partner6,o.vendor,label,...(o.contacts||[]).map(c=>[c.name,c.email]),...(o.followHistory||[]).map(f=>f.note),...items.map(t=>[t.buyer6,t.customerOrderNo,t.code,t.size,t.name,t.material,t.spec,t.quoteRef?.quoteNo,t.stage6])].join(' ');
  let r={o,i,no,name,company,date,label,items,text,k:shown.length,links:new Set()};shown.push(r)
  }});
- let rows=i=>shown.filter(r=>r.i===i),pis=rows(2);
- for(let r of shown){
- let link=(i,n)=>{if(!n)return;let a=rows(i).filter(t=>t.no===String(n));if(a.length===1){r.links.add(a[0]);a[0].links.add(r)}};
- if(r.i===5)link(2,r.o.linkedOrderNo);
- for(let l of r.items){if([3,4].includes(r.i))link(2,l.customerOrderNo);if(r.i===2)link(1,l.quoteRef?.quoteNo);if(r.i===4)link(3,l.stock7?.split('|')[0])}
- }
+ sunlitConnectRows(shown);
  for(let r of shown){
  let {o,i,items}=r,put=(n,d,t)=>tasks[n].push({r,d,t});
  if(i===0&&o.nextFollowDate&&o.nextFollowDate<=day())put(0,o.nextFollowDate,o.nextAction||'客户回访');
@@ -144,22 +139,118 @@ function index9(){
  }
  tasks.forEach(a=>a.sort((a,b)=>String(a.d||'9999').localeCompare(b.d||'9999')))
 }
-const aliases={俄罗斯:'russia',美国:'usa',菲律宾:'philippines',泰国:'thailand',斯洛伐克:'slovakia',越南:'vietnam',德国:'germany',意大利:'italy'};
-function related(r){
- let direct=new Set([r,...r.links]);for(let t of r.links)if(t.i===2)for(let x of t.links)direct.add(x);
- if(r.i===0&&normal(r.company)){for(let t of shown)if(t.i!==0&&(t.o.customerId?String(t.o.customerId)===r.no:normal(t.company)===normal(r.company))){direct.add(t);if(t.i===2)for(let x of t.links)direct.add(x)}}
- return [...direct]
+/* SUNLIT_TESTABLE_START */
+function sunlitNorm(x){
+ return String(x??'').normalize('NFKC').toLowerCase().trim().replace(/\s+/g,'');
 }
+function sunlitCompanyNames(c){
+ const alternatives=[c?.billingNames,c?.aliases].flatMap(v=>Array.isArray(v)?v:[v])
+  .flatMap(v=>String(v??'').split(/[;；\n、]|[,，](?!\s*(?:inc\.?|ltd\.?|llc|co\.?)(?:$|[;；]))/i));
+ return [...new Set([c?.company,c?.linkedCustomerCompany,...alternatives].map(sunlitNorm).filter(Boolean))];
+}
+function sunlitCompanyMatches(c,name){
+ const n=sunlitNorm(name);
+ return !n||sunlitCompanyNames(c).includes(n);
+}
+function sunlitNeedsEventDate(r){
+ return ['收到','已联系'].includes(r.kind)||Boolean(r.note||r.action||r.next||r.stage||r.quote||r.quoteStage||r.pi||r.po||r.urgent||r.payment||r.pauseUntil||r.resume);
+}
+function sunlitStrongKey(r){
+ const o=r.o||{},n=String(o.quoteNo||o.orderNo||r.no||'').trim();
+ if(r.i===0&&o.id)return JSON.stringify(['crm',String(o.id)]);
+ if(r.i===5&&o.id)return JSON.stringify(['finance',String(o.id)]);
+ if(r.i>=1&&r.i<=4&&n)return JSON.stringify([r.i,n,sunlitNorm(r.company||o.customerCompany||o.supplierCompany)]);
+ return '';
+}
+function sunlitDedupeAlerts(list){
+ const seen=new Set(),objects=new Set();
+ return (list||[]).filter(r=>{
+  if(objects.has(r))return false;objects.add(r);
+  const o=r.o||{},key=sunlitStrongKey(r);
+  // Without a stable document/customer identity, do not merge distinct alerts.
+  if(!key)return true;
+  const sig=JSON.stringify([key,r.date||o.deliveryDate||'',r.label||'']);
+  if(seen.has(sig))return false;seen.add(sig);return true;
+ });
+}
+function sunlitCRMFor(r,rows){
+ const crm=rows.filter(t=>t.i===0);
+ if(r.i===0)return crm.includes(r)?r:null;
+ if(![1,2,4,5].includes(r.i))return null;
+ const id=String(r.o?.customerId??'').trim();
+ if(id){
+  const matches=crm.filter(t=>String(t.o.id)===id);
+  if(matches.length!==1)return null;
+  return !r.company||sunlitCompanyMatches(matches[0].o,r.company)?matches[0]:null;
+ }
+ if(!sunlitNorm(r.company))return null;
+ const hits=crm.filter(t=>sunlitCompanyMatches(t.o,r.company));
+ return hits.length===1?hits[0]:null;
+}
+function sunlitSameCustomer(a,b,rows){
+ const ca=sunlitCRMFor(a,rows),cb=sunlitCRMFor(b,rows);
+ if(ca&&cb)return ca===cb;
+ if(a.o?.customerId||b.o?.customerId)return false;
+ const name=sunlitNorm(a.company);
+ if(!name||name!==sunlitNorm(b.company))return false;
+ return rows.filter(t=>t.i===0&&sunlitCompanyMatches(t.o,a.company)).length<=1;
+}
+function sunlitLineMatch(pi,item,owner,rows){
+ const known=owner.i===3?item.private6?.[0]:owner.company;
+ if(known&&!sunlitSameCustomer(pi,{i:owner.i===3?2:owner.i,o:owner.i===3?{}:owner.o,company:known},rows))return false;
+ if(item.piLineId){
+  const hits=pi.items.filter(x=>x.piLineId===item.piLineId);
+  return hits.length===1;
+ }
+ // Legacy lines need independent company evidence and a unique exact specification.
+ const company=owner.i===3?item.private6?.[0]:owner.company;
+ if(!company||!sunlitSameCustomer(pi,{i:owner.i===3?2:owner.i,o:owner.i===3?{}:owner.o,company},rows))return false;
+ return pi.items.filter(x=>sunlitNorm(x.name)===sunlitNorm(item.name)&&sunlitNorm(x.size)===sunlitNorm(item.size)).length===1;
+}
+function sunlitConnectRows(rows){
+ const pick=(i,no,predicate)=>{if(!no)return null;const hits=rows.filter(t=>t.i===i&&t.no===String(no)&&predicate(t));return hits.length===1?hits[0]:null};
+ for(const r of rows){
+  const add=t=>{if(t&&t!==r){r.links.add(t);t.links.add(r)}};
+  if(r.i===5)add(pick(2,r.o.linkedOrderNo,t=>!r.company||sunlitSameCustomer(r,t,rows)));
+  for(const l of r.items){
+   if([3,4].includes(r.i)){
+    add(pick(2,l.customerOrderNo,t=>(r.i!==4||!r.company||sunlitSameCustomer(r,t,rows))&&sunlitLineMatch(t,l,r,rows)));
+   }
+   if(r.i===2&&l.quoteRef?.quoteNo){
+    add(pick(1,l.quoteRef.quoteNo,t=>sunlitSameCustomer(r,t,rows)&&(!l.quoteRef.lineId||t.items.filter(x=>x.lineId===l.quoteRef.lineId).length===1)));
+   }
+   if(r.i===4&&l.stock7){
+    const parts=String(l.stock7).split('|');
+    if(parts.length===3&&parts.every(Boolean))add(pick(3,parts[0],t=>t.items.filter(x=>String(x.line6)===parts[1]&&(x.lots6||[]).some(b=>String(b.id)===parts[2])).length===1));
+   }
+  }
+ }
+}
+function sunlitRelated(r,rows){
+ const direct=new Set([r,...r.links]);
+ // CRM membership uses CRM ID first, uniquely matched full names/aliases second.
+ const c=sunlitCRMFor(r,rows);
+ if(c){
+  direct.add(c);
+  if(r.i===0)for(const t of rows)if(t!==r&&sunlitCRMFor(t,rows)===c)direct.add(t);
+ }
+ // Expand only immediate verified PI links. Do not recurse through mixed POs to unrelated clients.
+ for(const t of [...direct])if(t.i===2)for(const x of t.links)direct.add(x);
+ return [...direct];
+}
+/* SUNLIT_TESTABLE_END */
+const aliases={俄罗斯:'russia',美国:'usa',菲律宾:'philippines',泰国:'thailand',斯洛伐克:'slovakia',越南:'vietnam',德国:'germany',意大利:'italy'};
+function related(r){return sunlitRelated(r,shown)}
 function matches(q){
  let terms=q.toLowerCase().replace(/([\u4e00-\u9fff])([a-z0-9])/g,'$1 $2').split(/[\s,，]+/).map(normal).filter(Boolean);
- return shown.filter(r=>{let a=related(r);let companies=new Set(a.filter(t=>[0,1,2,4,5].includes(t.i)).map(t=>normal(t.company)).filter(Boolean));let body=normal([r.text,...a.map(t=>t.no),...shown.filter(t=>!t.i&&companies.has(normal(t.company))).map(t=>[t.o.name,t.o.country,(t.o.contacts||[]).map(c=>c.name)])].join(' '));
+ return shown.filter(r=>{let a=related(r);let body=normal([r.text,...a.map(t=>t.no),...a.filter(t=>t.i===0).map(t=>[t.o.name,t.o.country,(t.o.contacts||[]).map(c=>c.name)])].join(' '));
  return terms.every(w=>body.includes(w)||aliases[w]&&body.includes(aliases[w]))})
 }
 function row(r,msg='',date=''){return '<div class="line row"><span class="flag '+(date&&date<day()?'':'ok')+'">'+E(date||names[r.i])+'</span><div class="fill"><b>'+E(r.name)+'</b><small>'+E([r.no,msg||r.label,r.o.tracking7].filter(Boolean).join(' · '))+'</small></div>'+B(r.i?'详情':'360°','detail('+r.k+')')+'</div>'}
 function list(a){return a.map(t=>row(t)).join('')||'<p class="sub">当前已连接范围内没有匹配记录</p>'}
 function detail(k){
  let r=shown[k],o=r.o;
- pop(r.name,'<p>'+E([names[r.i],r.no,r.date,r.label,o.country,o.name,o.customerContact,o.tracking7,o.deliveryDate].filter(Boolean).join(' · '))+'</p>'+B('打开'+names[r.i],'close9();open9('+r.i+')','go')+' '+B('录入进展','input9('+k+')')+'<p></p>'+r.items.map(l=>'<div class="line">'+E([l.name,l.size,l.code,l.material,l.qty,l.customerOrderNo,l.stage6,l.eta6].filter(Boolean).join(' · '))+'</div>').join('')+(o.followHistory||[]).slice(-5).reverse().map(f=>'<p>'+E(f.date+'　'+f.note)+'</p>').join('')+'<h3>关联记录</h3><small>按公司全名或单据编号查找，合并采购可能包含其他客户，请核对明细。未连接模块不参与。</small>'+list(related(r).filter(t=>t!==r)))
+ pop(r.name,'<p>'+E([names[r.i],r.no,r.date,r.label,o.country,o.name,o.customerContact,o.tracking7,o.deliveryDate].filter(Boolean).join(' · '))+'</p>'+B('打开'+names[r.i],'close9();open9('+r.i+')','go')+' '+B('录入进展','input9('+k+')')+'<p></p>'+r.items.map(l=>'<div class="line">'+E([l.name,l.size,l.code,l.material,l.qty,l.customerOrderNo,l.stage6,l.eta6].filter(Boolean).join(' · '))+'</div>').join('')+(o.followHistory||[]).slice(-5).reverse().map(f=>'<p>'+E(f.date+'　'+f.note)+'</p>').join('')+'<h3>关联记录</h3><small>优先使用客户 ID、唯一公司名称及单据明细 ID；历史关联证据不足时不自动关联。合并采购可能包含其他客户，请核对明细。未连接模块不参与。</small>'+list(related(r).filter(t=>t!==r)))
 }
 function home(){tab=-1;cat=-1;results=null;$('home').hidden=false;$('frames').hidden=true;index9();nav();render()}
 function directory(){home();results=shown.filter(t=>!t.i);render('客户 360°')}
@@ -183,7 +274,7 @@ function render(heading){
  let cats=['客户跟进','报价草稿','待核采购','交期 / 加急','待发货'],enabled=[state[0],state[1],state[2]&&state[3],state[3],state[4]],tot=state.filter(Boolean).length,all=tasks.flat().sort((a,b)=>String(a.d||'9999').localeCompare(b.d||'9999')),a=cat<0?all:tasks[cat],pi=shown.filter(t=>t.i===2&&t.o.phase5==='已确认'&&t.o.orderDate?.startsWith(day().slice(0,7))),amount=new Map();
  for(let t of pi){let c=t.o.currency;if(c&&t.items.length&&t.items.every(x=>x.amount!=null&&x.amount!==''&&isFinite(x.amount)))amount.set(c,(amount.get(c)||0)+t.items.reduce((s,x)=>s+Number(x.amount),0))}
  let low=r=>r.i===1&&r.items.some(l=>{let q=r.o,u=l.price*(q.currency==='CNY'?1:q.exchangeRate/(q.currency==='USD'?1:q.targetRate));return isFinite(u)&&u>0&&l.cost>0&&l.cost>u*.9+1e-8});let alerts=shown.filter(r=>low(r)||r.i===1&&r.o.expires&&r.o.expires<day()&&!['已成交','未成交'].includes(r.o.stage)||r.i===4&&r.o.status7==='物流异常'||r.i===2&&!r.o.completed&&r.o.deliveryDate&&r.o.deliveryDate<day());
- design11(a,cats,enabled,pi,amount,alerts,heading)
+ design11(a,cats,enabled,pi,amount,sunlitDedupeAlerts(alerts),heading)
 }
 async function ask9(text,prompt){
  if(!text||text.length>6000)throw Error('请输入 1 至 6000 字');if(!pw[0])throw Error('请先连接 CRM');
@@ -410,11 +501,12 @@ const     N = (x) =>
       obj[k] = v;
     }
     for (let k in choices) if (r[k] && !choices[k].includes(r[k])) fail('请核实' + fields[k] + '选项');
-    if (!r.date || !valid(r.date) || r.date > today() || !valid(r.next) || !valid(r.pauseUntil))
-      fail('请核对发生日期、跟进日和暂停日');
+    if (r.date && (!valid(r.date) || r.date > today())) fail('请核对发生日期，不能是未来或不合法日期');
+    if (sunlitNeedsEventDate(r) && !r.date) fail('业务跟进必须填写发生日期；仅更新背调/资料时可不填');
+    if (!valid(r.next) || !valid(r.pauseUntil)) fail('请核对跟进日和暂停日');
     if (r.id && r.id !== String(c.id)) fail('客户 ID 冲突');
     if (
-      (r.company && compact(r.company) !== compact(c.company)) ||
+      (r.company && !sunlitCompanyMatches(c,r.company)) ||
       (r.country && c.country && country(r.country) !== country(c.country))
     )
       log('请核对原线索 ' + r.company + ' ' + r.country + ' 与所选客户', true);
@@ -597,23 +689,30 @@ function preview06(){
 function plan06(){
  let v=engine06(),clients=copy06(v.all()),todo=[],seen=new Map(),sales=[],problems=0;
  for(let [n,line] of batch06.entries()){
- let {r,target}=line,logs=[],warn=[],blocked='',ops=[],duplicate=false,prior=copy06(clients);
+ let {target}=line,r={...line.r},logs=[],warn=[],blocked='',ops=[],duplicate=false,prior=copy06(clients);
  try{
  if(!target)throw Error('请确认客户');
  if(!['收到','已联系','草稿','内部'].includes(r.kind))throw Error('请核对沟通类型');
- if(!r.date||r.date>day()||!/^\d{4}-\d\d-\d\d$/.test(r.date))throw Error('请补充实际发生日期');
+ if(!r.date&&sunlitNeedsEventDate(r))throw Error('请补充实际发生日期');
+ if(r.date&&(!/^\d{4}-\d\d-\d\d$/.test(r.date)||r.date>day()))throw Error('请核对实际发生日期');
  if(/^(V|归属不明|来源不明|未知)$/i.test(r.source))throw Error('请核实业务归属');
  let c=clients.find(x=>String(x.id)===target);
  if(target==='@'){
  if(!r.company||!r.source||!r.evidence||r.id)throw Error('建档需公司、来源和依据，不填旧客户 ID');
- let a=clients.filter(x=>normal(x.company)===normal(r.company));
+ let a=clients.filter(x=>sunlitCompanyMatches(x,r.company));
  if(a.length===1&&a[0].createdBatch06)c=a[0];
  else{
  if(a.length||clients.some(x=>(x.contacts||[]).some(p=>r.email&&normal(r.email)===normal(p.email)||r.phone&&normal(r.phone)===normal(p.phone))))throw Error('公司或联系方式已存在，请选择已有客户');
  c={id:crypto.randomUUID(),company:r.company,country:r.country,contacts:r.contact?[{name:r.contact,email:r.email,phone:r.phone}]:[],clientLevel:'基础⚪',intention:'未知',status:'待开发',createdOn:day(),followHistory:[],createdBatch06:true};clients.push(c);logs.push('新建客户')
  }}
  if(!c||c.deleted||c.inPublicPool)throw Error('客户不可用');
- if(r.company&&![c.company,c.linkedCustomerCompany,...String(c.aliases||'').split(/[,，、]/)].some(x=>normal(x)===normal(r.company)))throw Error('公司不一致，请修改原文或客户');
+ if(r.id&&String(c.id)!==r.id)throw Error('原文客户 ID 与所选客户不一致');
+ if(r.company&&!sunlitCompanyMatches(c,r.company))throw Error('原文公司与所选客户不一致，请重新选择或补充已核实的别名/开票名称');
+ if(r.company){
+  const hits=clients.filter(x=>!x.deleted&&!x.inPublicPool&&sunlitCompanyMatches(x,r.company));
+  if(!r.id&&hits.length!==1)throw Error('公司名称不唯一，请核实原文客户 ID');
+  r.company=c.company; // canonicalize only this working copy; preserve the original input
+ }
  if(r.country&&c.country&&!v.same(c.country,r.country))throw Error('国家不一致');
  if((r.pi||r.po||r.quote||r.urgent||r.quoteStage)&&clients.filter(z=>!z.deleted&&normal(z.company)===normal(c.company)).length!==1)throw Error('同名公司，须人工核对单据');
  let pis=bank06(2).filter(p=>!p.deleted&&!p.cancelled&&normal(p.customerCompany)===normal(c.company)),pi=pis.find(p=>p.orderNo===r.pi);
