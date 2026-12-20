@@ -117,11 +117,26 @@ function open9(i){
 function sync9(){pop('同步检查','<p>首页读取云端快照。其他窗口和设备的本地草稿无法在这里检测。请在原系统核对保存提示并重试。</p>'+names.map((n,i)=>'<div class="line">'+n+'　'+E(err[i]||state[i]?.at||'未连接')+'　'+E(flags[i]||'本机暂存未知')+'</div>').join('')+B('刷新云端','close9();load9()'))}
 window.addEventListener('message',e=>{let i=pages.findIndex((u,k)=>e.origin===new URL(u).origin&&$('f'+k)?.contentWindow===e.source);if(i>=0&&e.data?.type==='sunlit9'&&e.data.i===i){flags[i]=e.data.pending?'发现待同步数据':'未发现暂存标记';if(tab<0&&!busy&&flags[i]!==$('home').dataset['sync'+i]){$('home').dataset['sync'+i]=flags[i];render()}}})
 
+/* SUNLIT_STATUS_LINK_START */
+function hubPIStage12(o){
+ const stage=o.manualProgress52?.status;
+ if(stage==='已结案')return '已结案';
+ if(stage==='已采购'||stage==='已出货')return stage;
+ return o.completed?'历史待核':o.phase5||'历史待核';
+}
+function hubProcurementReview12(o){
+ // 既有 completed 标记仍然收敛历史待办；人工已采购或已出货也不反复提醒采购。
+ return !o.completed&&!['已采购','已出货','已结案'].includes(hubPIStage12(o))&&o.phase5==='已确认';
+}
+function hubPIOverdue12(o,today){
+ return !o.completed&&!['已出货','已结案'].includes(hubPIStage12(o))&&!!o.deliveryDate&&o.deliveryDate<today;
+}
+/* SUNLIT_STATUS_LINK_END */
 function index9(){
  shown=[];tasks=Array.from({length:5},()=>[]);
  state.forEach((s,i)=>{if(!s)return;for(let o of s.record[keys[i]]){
- if(o.deleted||o.cancelled||o.canceled||o.inPublicPool)continue;
- let items=o.items||[],no=String([o.id,o.quoteNo,o.orderNo,o.orderNo,o.orderNo,o.linkedOrderNo||o.sourceNo8||o.id][i]||''),company=o.company||o.customerCompany||'',name=company||o.supplierCompany||o.partner6||'未命名',date=o.quoteDate||o.orderDate||o.shipDate||o.date||o.nextFollowDate||'',label=[o.nextAction||o.status,o.stage,o.phase5,o.completed?'完结':o.urgent?'加急':'跟单中',o.status7||(o.dispatched?'已发货':'待核'),o.profitSplit?'已分配':o.completed?'完结':'核算中'][i]||'待核';
+ if(o.deleted||o.cancelled||o.canceled||o.inPublicPool||i===5&&String(o.date||'')<'2027-01-01')continue;
+ let items=o.items||[],no=String([o.id,o.quoteNo,o.orderNo,o.orderNo,o.orderNo,o.linkedOrderNo||o.sourceNo8||o.id][i]||''),company=o.company||o.customerCompany||'',name=company||o.supplierCompany||o.partner6||'未命名',date=o.quoteDate||o.orderDate||o.shipDate||o.date||o.nextFollowDate||'',label=[o.nextAction||o.status,o.stage,hubPIStage12(o),o.completed?'已结案':o.urgent?'加急':'跟单中',(o.status7||(o.dispatched?'已发货':'待核'))+(o.reconciled?' · 已对账':''),o.profitSplit?'本人及法人已登记分成':o.completed?'完结待核算':'核算中'][i]||'待核';
  let text=[name,no,o.country,o.name,o.customerContact,o.contact,o.product,o.remark,o.tracking7,o.supplierCompany,o.partner6,o.vendor,label,...(o.contacts||[]).map(c=>[c.name,c.email]),...(o.followHistory||[]).map(f=>f.note),...items.map(t=>[t.buyer6,t.customerOrderNo,t.code,t.size,t.name,t.material,t.spec,t.quoteRef?.quoteNo,t.stage6])].join(' ');
  let r={o,i,no,name,company,date,label,items,text,k:shown.length,links:new Set()};shown.push(r)
  }});
@@ -129,8 +144,9 @@ function index9(){
  for(let r of shown){
  let {o,i,items}=r,put=(n,d,t)=>tasks[n].push({r,d,t});
  if(i===0&&o.nextFollowDate&&o.nextFollowDate<=day())put(0,o.nextFollowDate,o.nextAction||'客户回访');
+ if(i===0)for(const c of Array.isArray(o.complaints62)?o.complaints62:[])if(c.status!=='已结案'&&(c.nextDate||c.date)&&(c.nextDate||c.date)<=day())put(0,c.nextDate||c.date,'客诉 · '+(c.nextAction||c.problem||c.orderNo||'核对处理'))
  if(i===1&&o.stage==='草稿')put(1,o.quoteDate,'核对报价草稿');
- if(i===2&&o.phase5==='已确认'&&!o.completed&&state[3]){
+ if(i===2&&hubProcurementReview12(o)&&state[3]){
  let po=[...r.links].filter(t=>t.i===3),goods=items.filter(l=>!['运费','折扣','银行手续费'].includes(l.kind5));
  if(!po.length||goods.some(l=>l.piLineId&&po.flatMap(a=>a.items).filter(x=>x.customerOrderNo===r.no&&x.piLineId===l.piLineId).reduce((s,x)=>s+Number(x.qty||0),0)<+l.qty))put(2,o.orderDate,'核对采购缺口及库存')
  }
@@ -250,30 +266,41 @@ function row(r,msg='',date=''){return '<div class="line row"><span class="flag '
 function list(a){return a.map(t=>row(t)).join('')||'<p class="sub">当前已连接范围内没有匹配记录</p>'}
 function detail(k){
  let r=shown[k],o=r.o;
- pop(r.name,'<p>'+E([names[r.i],r.no,r.date,r.label,o.country,o.name,o.customerContact,o.tracking7,o.deliveryDate].filter(Boolean).join(' · '))+'</p>'+B('打开'+names[r.i],'close9();open9('+r.i+')','go')+' '+B('录入进展','input9('+k+')')+'<p></p>'+r.items.map(l=>'<div class="line">'+E([l.name,l.size,l.code,l.material,l.qty,l.customerOrderNo,l.stage6,l.eta6].filter(Boolean).join(' · '))+'</div>').join('')+(o.followHistory||[]).slice(-5).reverse().map(f=>'<p>'+E(f.date+'　'+f.note)+'</p>').join('')+'<h3>关联记录</h3><small>优先使用客户 ID、唯一公司名称及单据明细 ID；历史关联证据不足时不自动关联。合并采购可能包含其他客户，请核对明细。未连接模块不参与。</small>'+list(related(r).filter(t=>t!==r)))
+ pop(r.name,'<p>'+E([names[r.i],r.no,r.date,r.label,o.country,o.name,o.customerContact,o.tracking7,o.deliveryDate].filter(Boolean).join(' · '))+'</p>'+B('打开'+names[r.i],'close9();open9('+r.i+')','go')+' '+B('录入进展','input9('+k+')')+'<p></p>'+r.items.map(l=>'<div class="line">'+E([l.name,l.size,l.code,l.material,l.qty,l.customerOrderNo,l.stage6,l.eta6].filter(Boolean).join(' · '))+'</div>').join('')+(o.followHistory||[]).slice(-5).reverse().map(f=>'<p>'+E(f.date+'　'+f.note)+'</p>').join('')+(r.i===0&&Array.isArray(o.complaints62)?'<h3>待处理客诉</h3>'+o.complaints62.filter(c=>c.status!=='已结案').map(c=>'<p>'+E([c.orderNo,c.problem||'具体型号投诉',c.nextDate,c.nextAction].filter(Boolean).join(' · '))+'</p>').join(''):'')+'<h3>关联记录</h3><small>优先使用客户 ID、唯一公司名称及单据明细 ID；历史关联证据不足时不自动关联。合并采购可能包含其他客户，请核对明细。未连接模块不参与。</small>'+list(related(r).filter(t=>t!==r)))
 }
 function home(){tab=-1;cat=-1;results=null;$('home').hidden=false;$('frames').hidden=true;index9();nav();render()}
 function directory(){home();results=shown.filter(t=>!t.i);render('客户 360°')}
 function search(q=val('q')){home();$('q').value=q;results=matches(q);render('搜索结果')}
-function hideFinance10(){pw[5]=state[5]=null;$('f5')?.remove();home()}function finance9(){
+function hideFinance10(){pw[5]=state[5]=null;$('f5')?.remove();home()}/* SUNLIT_PROFIT_SUMMARY82_START */
+function profitSummary82(o){
+ const has=v=>v!=null&&String(v).trim()!=='', cents=v=>Math.sign(+v||0)*Math.round(Math.abs(+v||0)*100+1e-7),cash=v=>has(v)&&Number.isFinite(+v)&&+v>=0&&Math.abs(+v)<=1e11&&Math.abs(+v*100-Math.round(+v*100))<.001;
+ if(String(o.date||'')<'2027-01-01'||!Array.isArray(o.receipts5)||!o.checked8||!o.completed||!['自营','合作'].includes(o.sourceType8)||o.isPartnerOrder!==(o.sourceType8==='合作')||o.sourceType8==='合作'&&Number(o.share8??50)!==50||has(o.profitOverride)||!o.currency||!cash(o.orderAmount)||![o.procurementCost,o.freight,o.otherFee].every(cash))return null;
+ let net=0,converted=0,got=0;
+ for(let r of o.receipts5){net+=cents(r.net);if(o.currency==='CNY'||has(r.cny))converted+=cents(r.net);got+=cents(o.currency==='CNY'?r.net:r.cny)}
+ if(!net||(!o.closed8&&net!==cents(o.orderAmount))||net!==converted)return null;
+ const gross=got-[o.procurementCost,o.freight,o.otherFee].reduce((s,v)=>s+cents(v),0);
+ const outside=o.sourceType8==='合作'?Math.sign(gross)*Math.round(Math.abs(gross)/2):0;
+ return {gross,company:gross-outside};
+}
+/* SUNLIT_PROFIT_SUMMARY82_END */
+function finance9(){
  if(!state[5])return '<p>财务数据已隐藏。解锁后仅显示公司汇总和待核提醒。</p>'+B('解锁概况','connect()');
  let m=day().slice(0,7),net=0,profit=0,n=0,wait=0,unknown=0;
- for(let {o} of shown.filter(t=>t.i===5)){
+ for(let {o} of shown.filter(t=>t.i===5&&String(t.o.date||'')>='2027-01-01')){
  let r=o.receipts5;if(!Array.isArray(r)){unknown++;continue}
  let money=r.reduce((s,l)=>s+Math.round(100*Number(o.currency==='CNY'?l.net:l.cny||0)),0),fx=r.reduce((s,l)=>s+Math.round(100*Number(l.net)),0);
  if(!o.closed8&&fx<Math.round(o.orderAmount*100))wait++;
  if(!String(o.date).startsWith(m))continue;net+=money;
- if(!o.completed||!o.checked8||!fx||o.sourceType8==='待核'||!o.closed8&&fx!==Math.round(o.orderAmount*100)||o.currency!=='CNY'&&r.some(l=>!+l.cny)||[o.procurementCost,o.freight,o.otherFee].some(v=>v==null||v===''||!isFinite(v)))continue;
- let g=money-[o.procurementCost,o.freight,o.otherFee].reduce((s,v)=>s+Math.round(+v*100),0);profit+=o.profitOverride!=null&&o.profitOverride!==''?Math.round(o.profitOverride*100):g-Math.sign(g)*Math.round(Math.abs(g)*(o.isPartnerOrder?Number(o.share8??50):0)/100);n++
+ const verified=profitSummary82(o);if(!verified)continue;profit+=verified.company;n++
  }
- let expense=state[5].record.expenses8.filter(e=>!e.void&&e.date.startsWith(m)).reduce((s,e)=>s+Math.round(e.amount*100),0);
- return '<p>本月记账订单净到账 ¥'+(net/100).toFixed(2)+'<br>公司经营结余 ¥'+((profit-expense)/100).toFixed(2)+'<br>已核算 '+n+' 单 · 旧账待核 '+unknown+' 单</p>'+B('待收款核查 '+wait+' 单','unpaid()')+' '+B('隐藏并断开','hideFinance10()')
+ let expense=state[5].record.expenses8.filter(e=>!e.void&&e.date>='2027-01-01'&&e.date.startsWith(m)).reduce((s,e)=>s+Math.round(e.amount*100),0);
+ return '<p>本月记账订单净到账 ¥'+(net/100).toFixed(2)+'<br>公司经营结余 ¥'+((profit-expense)/100).toFixed(2)+'<br>已核算 '+n+' 单 · 缺流水待核 '+unknown+' 单</p>'+B('待收款核查 '+wait+' 单','unpaid()')+' '+B('隐藏并断开','hideFinance10()')
 }
-function unpaid(){results=shown.filter(({i,o})=>i===5&&o.receipts5&&!o.closed8&&Math.round(o.orderAmount*100)>o.receipts5.reduce((s,l)=>s+Math.round(l.net*100),0));render('待收款核查')}
+function unpaid(){results=shown.filter(({i,o})=>i===5&&String(o.date||'')>='2027-01-01'&&o.receipts5&&!o.closed8&&Math.round(o.orderAmount*100)>o.receipts5.reduce((s,l)=>s+Math.round(l.net*100),0));render('待收款核查')}
 function render(heading){
  let cats=['客户跟进','报价草稿','待核采购','交期 / 加急','待发货'],enabled=[state[0],state[1],state[2]&&state[3],state[3],state[4]],tot=state.filter(Boolean).length,all=tasks.flat().sort((a,b)=>String(a.d||'9999').localeCompare(b.d||'9999')),a=cat<0?all:tasks[cat],pi=shown.filter(t=>t.i===2&&t.o.phase5==='已确认'&&t.o.orderDate?.startsWith(day().slice(0,7))),amount=new Map();
  for(let t of pi){let c=t.o.currency;if(c&&t.items.length&&t.items.every(x=>x.amount!=null&&x.amount!==''&&isFinite(x.amount)))amount.set(c,(amount.get(c)||0)+t.items.reduce((s,x)=>s+Number(x.amount),0))}
- let low=r=>r.i===1&&r.items.some(l=>{let q=r.o,u=l.price*(q.currency==='CNY'?1:q.exchangeRate/(q.currency==='USD'?1:q.targetRate));return isFinite(u)&&u>0&&l.cost>0&&l.cost>u*.9+1e-8});let alerts=shown.filter(r=>low(r)||r.i===1&&r.o.expires&&r.o.expires<day()&&!['已成交','未成交'].includes(r.o.stage)||r.i===4&&r.o.status7==='物流异常'||r.i===2&&!r.o.completed&&r.o.deliveryDate&&r.o.deliveryDate<day());
+ let low=r=>r.i===1&&r.items.some(l=>{let q=r.o,u=l.price*(q.currency==='CNY'?1:q.exchangeRate/(q.currency==='USD'?1:q.targetRate));return isFinite(u)&&u>0&&l.cost>0&&l.cost>u*.9+1e-8});let alerts=shown.filter(r=>low(r)||r.i===1&&r.o.expires&&r.o.expires<day()&&!['已成交','未成交'].includes(r.o.stage)||r.i===4&&r.o.status7==='物流异常'||r.i===2&&hubPIOverdue12(r.o,day()));
  design11(a,cats,enabled,pi,amount,sunlitDedupeAlerts(alerts),heading)
 }
 async function ask9(text,prompt){
